@@ -141,19 +141,18 @@ DRM = drm_node()
 # default. Watch all of them so the panel does not report "inactive" while a model
 # is loaded. ComfyUI is not a systemd unit — it is a pidfile under ~/comfy.
 LLAMA_UNITS = ("llama-server", "llama-qwen4", "llama-chat-8b")
-# Units that count as "the model is up" for the llama-server pill. llama-chat-8b is
-# enabled at boot and effectively always active, so folding it in would pin the pill
-# green forever — it gets its own pill instead.
-BIG_UNITS = ("llama-server", "llama-qwen4")
-UNIT_SHORT = {"llama-server": "flash-next", "llama-qwen4": "qwen4", "llama-chat-8b": "chat-8b"}
+# What the pills show: the model, not the unit. The box runs one model per unit
+# (never two big ones at once, Conflicts=), so each row names one resident model.
+MODEL_UNITS = (("qwen4", "llama-qwen4"),
+               ("flash-next", "llama-server"),
+               ("chat-8b", "llama-chat-8b"))
 COMFY_PID = os.path.expanduser("~/comfy/comfy.pid")
-LAST_SVC = [0.0, {"llama": "unknown", "llama_unit": None, "llama_units": {},
-                  "chat8b": "unknown", "comfy": "unknown"}]
+LAST_SVC = [0.0, {"models": [], "llama": "unknown", "comfy": "unknown"}]
 
 
 def llama_states():
     """One `systemctl is-active` for every llama unit; one status line per unit."""
-    out = dict.fromkeys(LLAMA_UNITS, "unknown")
+    out: dict = dict.fromkeys(LLAMA_UNITS, "unknown")
     try:
         r = subprocess.run(["systemctl", "is-active", *LLAMA_UNITS],
                            capture_output=True, text=True, timeout=3)
@@ -179,13 +178,10 @@ def comfy_state():
 
 def service_state():
     units = llama_states()
-    active = [u for u in BIG_UNITS if units[u] == "active"]
-    if active:  # llama-server first, so flash-next wins if both ever show up
-        llama, unit = "active", UNIT_SHORT[active[0]]
-    else:
-        llama, unit = units.get("llama-server", "inactive"), None
-    return {"llama": llama, "llama_unit": unit, "llama_units": units,
-            "chat8b": units.get("llama-chat-8b", "unknown"),
+    models = [{"name": label, "state": units[unit]} for label, unit in MODEL_UNITS]
+    big = [m["state"] for m in models if m["name"] != "chat-8b"]
+    return {"models": models,
+            "llama": "active" if "active" in big else units.get("llama-server", "inactive"),
             "comfy": comfy_state()}
 
 
@@ -238,9 +234,7 @@ def snapshot(prev_cpu, prev_io, prev_net, prev_t):
         "run": la[3] if len(la) > 3 else "",
         "uptime_s": int(float(up[0])) if up else 0,
         "llama": LAST_SVC[1]["llama"],
-        "llama_unit": LAST_SVC[1]["llama_unit"],
-        "llama_units": LAST_SVC[1]["llama_units"],
-        "chat8b": LAST_SVC[1]["chat8b"],
+        "models": LAST_SVC[1]["models"],
         "comfy": LAST_SVC[1]["comfy"],
     }
     return cpu, io, net, snap
