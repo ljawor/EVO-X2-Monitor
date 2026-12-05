@@ -95,6 +95,62 @@ def get_ns_window(win):
         return None
 
 
+def place_window(nsw, conf):
+    """Restore the panel's saved spot in GLOBAL coordinates, and keep it visible.
+
+    Do NOT hand x/y to webview.create_window: pywebview's cocoa move() adds
+    `screen.origin` to the given point, where `screen` is whatever
+    NSScreen.mainScreen() is at that moment. With a second display attached and
+    focus on it, that turned a saved x=407 into 2967 (primary width added) and
+    the panel appeared to vanish. Place the NSWindow here instead: pick the
+    display that owns the saved top-left point, clamp into its visible frame,
+    and fall back to the primary when that display is no longer attached.
+    """
+    import AppKit
+    from AppKit import NSScreen
+
+    screens = NSScreen.screens()
+    if not screens:
+        return
+    ph = screens[0].frame().size.height  # conf stores CG coords: y from primary top
+
+    def cg_frame(s):
+        f = s.frame()
+        return f.origin.x, ph - (f.origin.y + f.size.height), f.size.width, f.size.height
+
+    def cg_visible(s):
+        v = s.visibleFrame()
+        return v.origin.x, ph - (v.origin.y + v.size.height), v.size.width, v.size.height
+
+    f = nsw.frame()
+    w, h = int(f.size.width), int(f.size.height)
+    sx, sy = conf.get("x"), conf.get("y")
+    has_pos = isinstance(sx, int) and isinstance(sy, int)
+
+    target = None
+    if has_pos:
+        for s in screens:
+            fx, fy, fw, fh = cg_frame(s)
+            if fx <= sx < fx + fw and fy <= sy < fy + fh:
+                target = s
+                break
+    placed = target is not None
+    if target is None:
+        target = screens[0]
+
+    vx, vy, vw, vh = cg_visible(target)
+    w, h = min(w, int(vw)), min(h, int(vh))
+    if placed:
+        x = max(int(vx), min(int(sx), int(vx + vw - w)))
+        y = max(int(vy), min(int(sy), int(vy + vh - h)))
+    else:  # no save, or the display that held it is gone
+        x, y = int(vx + vw - w - 50), int(vy + 60)
+
+    nsw.setFrame_display_(AppKit.NSMakeRect(x, ph - y - h, w, h), True)
+    print(f"placed at {x},{y} {w}x{h} on screen {screens.index(target)}"
+          f"{'' if placed else ' (saved spot unavailable)'}", file=sys.stderr)
+
+
 def main():
     import socket
     with socket.socket() as s:  # single instance: the shortcut is safe to spam
@@ -111,7 +167,6 @@ def main():
     win = webview.create_window(
         "EVO-X2", f"http://127.0.0.1:{core.PORT}/?widget=1",
         width=conf.get("w", 400), height=conf.get("h", min(sh - 140, 860)),
-        x=conf.get("x", sw - 400 - 50), y=conf.get("y", 60),
         frameless=True, on_top=False, resizable=True,
         easy_drag=True, transparent=True, vibrancy=True, js_api=api)
     api.win = win
@@ -126,6 +181,7 @@ def main():
         if nsw is None:
             return
         api.nswindow = nsw
+        place_window(nsw, conf)
         api._apply_level()
         nsw.setOpaque_(False)
         nsw.setBackgroundColor_(AppKit.NSColor.clearColor())
