@@ -17,7 +17,12 @@ The widget lives **on the desktop, behind your open apps** — like a native mac
 | RAM | used / 123 GiB model budget | `/proc/meminfo` |
 | DISK / SSD | root fs %, NVMe temp, read/write MB/s | `statvfs`, `nvme*` hwmon, `/proc/diskstats` |
 | NET | down/up MB/s | `/proc/net/dev` delta |
-| llama-server | `active` / `inactive` | `systemctl is-active` (never probe `:8080`) |
+| llama-server | `active (qwen4)` / `active (flash-next)` / `inactive` — any resident big model | one `systemctl is-active` over `llama-server llama-qwen4 llama-chat-8b` (never probe a port) |
+| chat-8b | `active` / `inactive` — the always-on vision/chat row | same `systemctl` call (`llama-chat-8b`) |
+| comfy | `active` / `inactive` — ComfyUI | `~/comfy/comfy.pid` + `/proc/<pid>/cmdline`, no port probe |
+
+The three service pills sit in one row directly under the title, so the resident model and
+ComfyUI state are the first thing you read.
 
 Plus: per-core load ticks for all 32 cores, a rolling history chart (CPU %, GPU %, CPU °C), uptime and load average, and a `⟳` rate picker (1 / 2 / 5 / 10 / 30 / 60 / 300 s).
 
