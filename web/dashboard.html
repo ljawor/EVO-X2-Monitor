@@ -73,9 +73,7 @@
       <button id="rate" title="refresh rate">⟳</button><button id="pin" title="pin on top">📌</button><button id="x" title="quit">×</button>
       <span id="ratepop" class="ratepop"></span></span></h1>
 <div id="svc">
-  <span id="llama" class="pill" title="any resident big model">llama-server …</span>
-  <span id="c8b" class="pill" title="always-on vision/chat row">chat-8b …</span>
-  <span id="comfy" class="pill" title="ComfyUI on :8188">comfy …</span>
+  <span class="pill">reading services…</span>
 </div>
 <div class="grid">
   <div class="card"><h2>CPU</h2><div class="big" id="cpuV">—</div>
@@ -121,17 +119,13 @@ function spark(cv,series,opts){opts=opts||{};
       i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();});
 }
 const hist={cpu:[],gpu:[],ct:[],ram:[],dio:[]};
+const SVCHINT={qwen4:'llama-qwen4 · :8082', 'flash-next':'llama-server · :8080',
+               'chat-8b':'llama-chat-8b · :8081', comfy:'ComfyUI · :8188'};
 function render(s){
   $('meta').textContent=`refresh ${last.interval}s · up ${fmtUp(s.uptime_s)} · load ${s.load1.toFixed(2)}`;
   $('meta').dataset.i = last.interval;
-  const lp=$('llama'), ls=s.llama||'unknown';
-  lp.textContent='llama-server '+ls+(ls==='active'&&s.llama_unit?' ('+s.llama_unit+')':'');
-  lp.className='pill '+(ls==='active'?'on':'off');
-  if(s.llama_units) lp.title=Object.entries(s.llama_units).map(([u,v])=>u+': '+v).join('\n');
-  const bp=$('c8b'), bs=s.chat8b||'unknown';
-  bp.textContent='chat-8b '+bs; bp.className='pill '+(bs==='active'?'on':'off');
-  const cp=$('comfy'), cs=s.comfy||'unknown';
-  cp.textContent='comfy '+cs; cp.className='pill '+(cs==='active'?'on':'off');
+  const svc=[...(s.models||[]).map(m=>({n:m.name,st:m.state})),{n:'comfy',st:s.comfy||'unknown'}];
+  $('svc').innerHTML=svc.map(i=>`<span class="pill ${i.st==='active'?'on':''}" title="${SVCHINT[i.n]||''}">${i.n} ${i.st}</span>`).join('');
   const cpu=s.cpu_pct.cpu||0;
   $('cpuV').innerHTML=cpu.toFixed(0)+'<span class="unit"> %</span>';
   $('cpuS').textContent='aggregate of 32 cores';gauge('gCpu',cpu,col(cpu));
