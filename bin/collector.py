@@ -2,7 +2,8 @@
 """Collector for the EVO-X2 health monitor. Runs ON the EVO-X2 (Ubuntu).
 
 Emits one compact JSON snapshot per line to stdout, every --interval seconds.
-Read-only: /proc, /sys, one `systemctl is-active`. Never touches :8080.
+Read-only: /proc, /sys, one `systemctl is-active` over the llama units, and
+ComfyUI's pidfile. Never touches a serving port.
 Local renderer: bin/evo_x2_monitor.py (this file is embedded in it).
 """
 import argparse
@@ -134,7 +135,58 @@ def gtt_used_bytes():
 
 # --------------------------------------------------------------------- sample
 DRM = drm_node()
-LAST_SYSCTL = [0.0, "unknown"]
+
+# The box serves one model per unit and never two at once (Conflicts=), but which
+# unit is resident changes: llama-server is flash-next, llama-qwen4 is the standing
+# default. Watch all of them so the panel does not report "inactive" while a model
+# is loaded. ComfyUI is not a systemd unit — it is a pidfile under ~/comfy.
+LLAMA_UNITS = ("llama-server", "llama-qwen4", "llama-chat-8b")
+# Units that count as "the model is up" for the llama-server pill. llama-chat-8b is
+# enabled at boot and effectively always active, so folding it in would pin the pill
+# green forever — it gets its own pill instead.
+BIG_UNITS = ("llama-server", "llama-qwen4")
+UNIT_SHORT = {"llama-server": "flash-next", "llama-qwen4": "qwen4", "llama-chat-8b": "chat-8b"}
+COMFY_PID = os.path.expanduser("~/comfy/comfy.pid")
+LAST_SVC = [0.0, {"llama": "unknown", "llama_unit": None, "llama_units": {},
+                  "chat8b": "unknown", "comfy": "unknown"}]
+
+
+def llama_states():
+    """One `systemctl is-active` for every llama unit; one status line per unit."""
+    out = dict.fromkeys(LLAMA_UNITS, "unknown")
+    try:
+        r = subprocess.run(["systemctl", "is-active", *LLAMA_UNITS],
+                           capture_output=True, text=True, timeout=3)
+        for unit, st in zip(LLAMA_UNITS, r.stdout.split()):
+            out[unit] = st
+    except Exception:
+        pass
+    return out
+
+
+def comfy_state():
+    """ComfyUI state from its pidfile + /proc/<pid>/cmdline (no port probe)."""
+    pid = read(COMFY_PID).strip()
+    if pid.isdigit():
+        cmd = read("/proc/%s/cmdline" % pid).replace("\0", " ")
+        return "active" if "main.py" in cmd else "inactive"
+    for d in glob.glob("/proc/[0-9]*"):
+        cmd = read(d + "/cmdline").replace("\0", " ")
+        if "main.py" in cmd and "comfy" in cmd.lower():
+            return "active"
+    return "inactive"
+
+
+def service_state():
+    units = llama_states()
+    active = [u for u in BIG_UNITS if units[u] == "active"]
+    if active:  # llama-server first, so flash-next wins if both ever show up
+        llama, unit = "active", UNIT_SHORT[active[0]]
+    else:
+        llama, unit = units.get("llama-server", "inactive"), None
+    return {"llama": llama, "llama_unit": unit, "llama_units": units,
+            "chat8b": units.get("llama-chat-8b", "unknown"),
+            "comfy": comfy_state()}
 
 
 def snapshot(prev_cpu, prev_io, prev_net, prev_t):
@@ -154,14 +206,9 @@ def snapshot(prev_cpu, prev_io, prev_net, prev_t):
     df = read("/proc/mounts")  # cheap; use statvfs instead
     st = os.statvfs("/")
 
-    if now - LAST_SYSCTL[0] > 5:
-        try:
-            r = subprocess.run(["systemctl", "is-active", "llama-server"],
-                               capture_output=True, text=True, timeout=2)
-            LAST_SYSCTL[1] = r.stdout.strip() or "inactive"
-        except Exception:
-            LAST_SYSCTL[1] = "unknown"
-        LAST_SYSCTL[0] = now
+    if now - LAST_SVC[0] > 5:
+        LAST_SVC[1] = service_state()
+        LAST_SVC[0] = now
 
     la = read("/proc/loadavg").split()
     up = read("/proc/uptime").split()
@@ -190,7 +237,11 @@ def snapshot(prev_cpu, prev_io, prev_net, prev_t):
         "load15": float(la[2]) if len(la) > 2 else 0.0,
         "run": la[3] if len(la) > 3 else "",
         "uptime_s": int(float(up[0])) if up else 0,
-        "llama": LAST_SYSCTL[1],
+        "llama": LAST_SVC[1]["llama"],
+        "llama_unit": LAST_SVC[1]["llama_unit"],
+        "llama_units": LAST_SVC[1]["llama_units"],
+        "chat8b": LAST_SVC[1]["chat8b"],
+        "comfy": LAST_SVC[1]["comfy"],
     }
     return cpu, io, net, snap
 

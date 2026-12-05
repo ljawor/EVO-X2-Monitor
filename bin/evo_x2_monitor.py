@@ -86,9 +86,13 @@ def render(s, W):
     L = []
     llama = s["llama"]
     lcol = GRN if llama == "active" else RED
+    ltxt = f"active ({s['llama_unit']})" if llama == "active" and s.get("llama_unit") else llama
+    c8b, comfy = s.get("chat8b", "unknown"), s.get("comfy", "unknown")
     L.append(f"{BOLD}{CYN}EVO-X2{RST}  up {fmt_up(s['uptime_s'])}   "
-             f"load {s['load1']:.2f} {s['load5']:.2f}   run {DIM}{s['run']}{RST}   "
-             f"llama-server {lcol}●{llama}{RST}")
+             f"load {s['load1']:.2f} {s['load5']:.2f}   run {DIM}{s['run']}{RST}\n"
+             f"     llama-server {lcol}●{ltxt}{RST}   "
+             f"chat-8b {(GRN if c8b == 'active' else RED)}●{c8b}{RST}   "
+             f"comfy {(GRN if comfy == 'active' else RED)}●{comfy}{RST}")
 
     agg = s["cpu_pct"].get("cpu", 0.0)
     ct = s["cpu_temp"]
