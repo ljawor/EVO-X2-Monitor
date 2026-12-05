@@ -172,25 +172,22 @@ def main():
     api.win = win
     api.pinned = bool(conf.get("pin", False))
 
-    def promote_to_desktop_widget():
-        # no Dock icon, no Cmd-Tab; unpinned it sits just below all app
-        # windows, like a real macOS desktop widget
+    promoted = threading.Event()
+    frosted = threading.Event()
+
+    def apply_frost():
+        """Dark vibrancy material under the web view. Best-effort ON PURPOSE.
+
+        Looks-only, so a pyobjc/pywebview view-tree change must degrade to a
+        plain translucent panel — never raise. The view only exists once the
+        web view is attached, so an empty search is retried, not fatal.
+        """
+        if frosted.is_set():
+            return
         import AppKit
-        AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
-        nsw = get_ns_window(win)
+        nsw = api.nswindow
         if nsw is None:
             return
-        api.nswindow = nsw
-        place_window(nsw, conf)
-        api._apply_level()
-        nsw.setOpaque_(False)
-        nsw.setBackgroundColor_(AppKit.NSColor.clearColor())
-
-        # Native-widget frosted glass: dark vibrancy material under the web view.
-        # Best-effort ON PURPOSE. This is looks-only, so a pyobjc/pywebview change
-        # in the view tree must degrade to a plain translucent panel — never raise.
-        # An exception in a `loaded` handler tears down the whole app, and the
-        # LaunchAgent then respawns it into the same crash, forever.
         try:
             nsw.setAppearance_(AppKit.NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua"))
 
@@ -203,13 +200,46 @@ def main():
                     yield from _vibes(v)
 
             views = list(_vibes(nsw.contentView()))
+            if not views:
+                return  # web view not attached yet — the retry loop tries again
             for v in views:
                 v.setMaterial_(AppKit.NSVisualEffectMaterialUnderWindowBackground)
+            frosted.set()
             print(f"frost applied to {len(views)} vibrancy view(s)", file=sys.stderr)
         except Exception as exc:  # noqa: BLE001
+            frosted.set()  # don't spam the log; the panel just stays flat
             print(f"frost unavailable, continuing without vibrancy: {exc}", file=sys.stderr)
 
+    def promote_to_desktop_widget():
+        # no Dock icon, no Cmd-Tab; unpinned it sits just below all app
+        # windows, like a real macOS desktop widget.
+        #
+        # Runs from the `loaded` event AND from a polling thread, because the
+        # event alone is unreliable: pywebview swallows exceptions raised in
+        # `loaded` handlers, so a miss leaves the panel as a normal window at
+        # whatever spot NSScreen.mainScreen() chose — looking "gone" with the
+        # process, port and collector all healthy.
+        if promoted.is_set():
+            return
+        import AppKit
+        AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+        nsw = api.nswindow or get_ns_window(win)
+        if nsw is None:
+            return  # not constructed yet; the polling thread retries
+        promoted.set()
+        api.nswindow = nsw
+        try:
+            place_window(nsw, conf)
+        except Exception as exc:  # noqa: BLE001 — never lose the level to a placement bug
+            print(f"placement failed, keeping pywebview's spot: {exc}", file=sys.stderr)
+        api._apply_level()
+        nsw.setOpaque_(False)
+        nsw.setBackgroundColor_(AppKit.NSColor.clearColor())
+        print("promoted to desktop widget", file=sys.stderr)
+        apply_frost()
+
     win.events.loaded += promote_to_desktop_widget
+    win.events.loaded += apply_frost
 
     def remember():
         # pywebview has no get_positions() in this version; read the NSWindow.
@@ -231,15 +261,36 @@ def main():
 
     # The × button hard-terminates the app (no closed handler runs), so keep
     # geometry fresh in conf from a daemon thread instead.
-    import threading
+    # (threading is imported at module level — a local re-import here would make
+    # the name unbound for every earlier use inside main().)
     import time as _t
+    from PyObjCTools import AppHelper  # dispatch onto the main thread
+
+    def promote_retry():
+        """Belt and braces for the `loaded` event: poll until window + frost exist."""
+        for _ in range(60):  # ~12 s, then give up and leave the panel as-is
+            if promoted.is_set() and frosted.is_set():
+                return
+            try:
+                if not promoted.is_set():
+                    AppHelper.callAfter(promote_to_desktop_widget)
+                else:
+                    AppHelper.callAfter(apply_frost)
+            except Exception:  # noqa: BLE001 — main-thread dispatch is best-effort
+                pass
+            _t.sleep(0.2)
+
+    threading.Thread(target=promote_retry, daemon=True).start()
 
     def autosave():
         last = None
         while True:
             _t.sleep(5)
             try:
-                if api.nswindow is None:
+                # Only save a spot WE placed. Before promotion the window is
+                # wherever pywebview centred it, and saving that poisoned conf
+                # with a position on the display mainScreen() happened to be.
+                if not promoted.is_set() or api.nswindow is None:
                     continue
                 f = api.nswindow.frame()
                 sh = NSScreen.screens()[0].frame().size.height
