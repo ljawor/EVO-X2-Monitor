@@ -122,8 +122,8 @@ const hist={cpu:[],gpu:[],ct:[],ram:[],dio:[]};
 const SVCHINT={qwen4:'llama-qwen4 · :8082', 'flash-next':'llama-server · :8080',
                'chat-8b':'llama-chat-8b · :8081', comfy:'ComfyUI · :8188'};
 function render(s){
-  $('meta').textContent=`refresh ${last.interval}s · up ${fmtUp(s.uptime_s)} · load ${s.load1.toFixed(2)}`;
-  $('meta').dataset.i = last.interval;
+  lastSnap=s;
+  paintMeta(); syncRate();
   const svc=[...(s.models||[]).map(m=>({n:m.name,st:m.state})),{n:'comfy',st:s.comfy||'unknown'}];
   $('svc').innerHTML=svc.map(i=>`<span class="pill ${i.st==='active'?'on':''}" title="${SVCHINT[i.n]||''}">${i.n} ${i.st}</span>`).join('');
   const cpu=s.cpu_pct.cpu||0;
@@ -152,22 +152,44 @@ function render(s){
   spark($('cHist'),[{v:hist.cpu,c:'#3fb950'},{v:hist.gpu,c:'#bc8cff'},{v:hist.ct.map(x=>x*100/100),c:'#d29922'}],{max:100,h:150});
 }
 const fmtUp=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'d ':'')+h+'h '+m+'m'};
-let last={interval:2};
+let last={interval:2}, lastSnap=null, timer=null;
 const WIDGET = new URLSearchParams(location.search).has('widget');
 if (WIDGET) document.body.classList.add('widget');
 const api = () => (window.pywebview && window.pywebview.api) || null;
 const RATES = [1,2,5,10,30,60,300];
+
+// --- the refresh rate: one source of truth (`last.interval`) painted into the header AND the
+// picker, so a pick can never show up in one place and not the other (it used to: the header
+// said 60s while the popover still highlighted 300s, because the 'on' class was only computed
+// when the popover was opened).
+function paintMeta(){
+  if(!lastSnap) return;
+  $('meta').textContent=`refresh ${last.interval}s · up ${fmtUp(lastSnap.uptime_s)} · load ${lastSnap.load1.toFixed(2)}`;
+  $('meta').dataset.i=last.interval;
+}
+function syncRate(){
+  document.querySelectorAll('#ratepop button').forEach(b=>
+    b.classList.toggle('on', +b.dataset.s === +last.interval));
+}
+async function applyRate(n){
+  last.interval=n; paintMeta(); syncRate();     // optimistic: feedback is immediate
+  const a=api();
+  try{
+    if(a) await a.set_interval(n);
+    else await fetch(`/interval?seconds=${n}`,{method:'POST',cache:'no-store'});
+  }catch(e){ /* keep the label; the next tick re-reads the server's truth */ }
+  clearTimeout(timer); tick();                   // re-poll on the new cadence right away
+}
 {
   const pop = document.getElementById('ratepop');
   pop.innerHTML = RATES.map(s=>`<button data-s="${s}">${s}s</button>`).join('');
   document.getElementById('rate').onclick = () => {
       pop.classList.toggle('show');
-      const cur = +(document.getElementById('meta').dataset.i || 2);
-      pop.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.s === cur));
+      syncRate();
   };
-  pop.querySelectorAll('button').forEach(b => b.onclick = async () => {
-      const a = api(); if (a) await a.set_interval(+b.dataset.s);
-      pop.classList.remove('show');
+  pop.querySelectorAll('button').forEach(b => b.onclick = () => {
+      pop.classList.remove('show');          // close first: a failed bridge must not trap it open
+      applyRate(+b.dataset.s);
   });
   document.getElementById('pin').onclick = async (e) => {
       const a = api();
@@ -182,16 +204,22 @@ const RATES = [1,2,5,10,30,60,300];
   })(20);
 }
 
+let gen=0, hasSnap=false;
 async function tick(){
+  const my=++gen;
   try{
-    const r=await fetch('/history.json');const j=await r.json();last=j;
+    const r=await fetch('/history.json',{cache:'no-store'});const j=await r.json();last=j;
     const h=j.history,s=h[h.length-1];
+    hasSnap=!!s;
     hist.cpu=h.map(x=>x.cpu_pct.cpu||0);hist.gpu=h.map(x=>x.gpu_busy);
     hist.ct=h.map(x=>x.cpu_temp/1000);hist.ram=h.map(x=>(x.mem_total_kib-x.mem_avail_kib)/2**20);
     hist.dio=h.map(x=>((x.io.nvme0n1||[0,0])[0]+(x.io.nvme0n1||[0,0])[1])/2**20);
     if(s)render(s);
   }catch(e){$('meta').textContent='widget not running — start bin/evo_x2_menubar.py'}
-  setTimeout(tick,last.interval*1000);
+  if(my!==gen) return;                 // a rate pick already started a newer tick
+  // No snapshot yet (cold start / stream reconnect): retry in 1 s instead of waiting a whole
+  // interval, which left a fresh panel on "connecting…" for minutes when the rate was 300 s.
+  timer=setTimeout(tick, hasSnap ? last.interval*1000 : 1000);
 }
 tick();
 </script>

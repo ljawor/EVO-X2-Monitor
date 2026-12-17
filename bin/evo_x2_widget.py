@@ -47,10 +47,10 @@ class Api:
         self.nswindow = None
 
     def set_interval(self, seconds):
-        seconds = int(seconds)
-        core.CFG["interval"] = seconds
-        core.CFG["restart"] = True
+        """Rate pick: core changes the stream now, this method owns persistence."""
+        seconds = core.set_interval(int(seconds))
         save_conf(interval=seconds)
+        return seconds
 
     def _apply_level(self):
         import AppKit
@@ -162,6 +162,9 @@ def main():
     screen = NSScreen.mainScreen().frame()
     sw, sh = int(screen.size.width), int(screen.size.height)
     core.CFG["interval"] = int(conf.get("interval", core.CFG.get("interval", 2)))
+    # A rate change can also arrive over HTTP (the browser dashboard has no bridge): persist it
+    # here so both paths write the same ~/.evo-x2-widget.json.
+    core.CFG["on_change"] = lambda s: save_conf(interval=s)
     api = Api()
     core.start()
     win = webview.create_window(
